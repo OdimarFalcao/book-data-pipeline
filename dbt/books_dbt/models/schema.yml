@@ -1,0 +1,40 @@
+version: 2
+
+models:
+  - name: stg_books
+    columns:
+      - name: book_id
+        tests:
+          - not_null
+      - name: product_url
+        tests:
+          - not_null
+          - unique
+
+  - name: dim_books
+    columns:
+      - name: book_id
+        tests:
+          - not_null
+      - name: product_url
+        tests:
+          - not_null
+          - unique
+
+  - name: mart_books_kpis
+    columns:
+      - name: total_books
+        tests:
+          - not_null
+
+  - name: mart_books_by_category
+    columns:
+      - name: category
+        tests:
+          - not_null
+
+  - name: mart_books_by_rating
+    columns:
+      - name: rating_stars
+        tests:
+          - not_null

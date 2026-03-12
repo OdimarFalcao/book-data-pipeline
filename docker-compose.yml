@@ -1,0 +1,164 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: books_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-books}
+      POSTGRES_USER: ${POSTGRES_USER:-books_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-books_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-books_user} -d ${POSTGRES_DB:-books}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  airflow-init:
+    build:
+      context: ./airflow
+    container_name: books_airflow_init
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-books}
+      POSTGRES_USER: ${POSTGRES_USER:-books_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-books_password}
+      AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
+      AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-admin@example.com}
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-G4Bi9KPubNpwBuaONlfnE3fDtuvtaCTUwIEc_-uIwZo=}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-books_user}:${POSTGRES_PASSWORD:-books_password}@postgres:5432/${POSTGRES_DB:-books}
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./scraper:/opt/airflow/scraper:ro
+      - ./dbt:/opt/airflow/dbt:ro
+    command:
+      - bash
+      - -c
+      - >
+        set -e;
+        airflow db migrate;
+        airflow users list | grep -q "${AIRFLOW_ADMIN_USERNAME:-admin}" ||
+        airflow users create
+        --username "${AIRFLOW_ADMIN_USERNAME:-admin}"
+        --firstname Airflow
+        --lastname Admin
+        --role Admin
+        --email "${AIRFLOW_ADMIN_EMAIL:-admin@example.com}"
+        --password "${AIRFLOW_ADMIN_PASSWORD:-admin}";
+
+  airflow-webserver:
+    build:
+      context: ./airflow
+    container_name: books_airflow_webserver
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-G4Bi9KPubNpwBuaONlfnE3fDtuvtaCTUwIEc_-uIwZo=}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-books_user}:${POSTGRES_PASSWORD:-books_password}@postgres:5432/${POSTGRES_DB:-books}
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./scraper:/opt/airflow/scraper:ro
+      - ./dbt:/opt/airflow/dbt:ro
+    ports:
+      - "${AIRFLOW_WEBSERVER_PORT:-8080}:8080"
+    command: airflow webserver
+
+  airflow-scheduler:
+    build:
+      context: ./airflow
+    container_name: books_airflow_scheduler
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-G4Bi9KPubNpwBuaONlfnE3fDtuvtaCTUwIEc_-uIwZo=}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-books_user}:${POSTGRES_PASSWORD:-books_password}@postgres:5432/${POSTGRES_DB:-books}
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./scraper:/opt/airflow/scraper:ro
+      - ./dbt:/opt/airflow/dbt:ro
+    command: airflow scheduler
+
+  scraper:
+    build:
+      context: ./scraper
+    container_name: books_scraper
+    profiles: ["manual"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-books}
+      POSTGRES_USER: ${POSTGRES_USER:-books_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-books_password}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      BOOKS_BASE_URL: ${BOOKS_BASE_URL:-https://books.toscrape.com/}
+      SCRAPER_MAX_BOOKS: ${SCRAPER_MAX_BOOKS:-}
+    volumes:
+      - ./scraper/src:/app/src:ro
+    command: python src/main.py
+
+  dbt:
+    build:
+      context: ./dbt
+    container_name: books_dbt
+    profiles: ["manual"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-books}
+      POSTGRES_USER: ${POSTGRES_USER:-books_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-books_password}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    volumes:
+      - ./dbt/books_dbt:/app/dbt/books_dbt
+      - ./dbt/profiles.yml:/app/dbt/profiles.yml:ro
+    command: dbt run --project-dir /app/dbt/books_dbt --profiles-dir /app/dbt
+
+  streamlit:
+    build:
+      context: ./streamlit
+    container_name: books_streamlit
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-books}
+      POSTGRES_USER: ${POSTGRES_USER:-books_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-books_password}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    ports:
+      - "${STREAMLIT_PORT:-8501}:8501"
+
+volumes:
+  postgres_data:
